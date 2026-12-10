@@ -2436,45 +2436,30 @@ scout.ds = {
 		var upd = [];
 		// ascending (oldest to newest)
 		var sgvs = sgvs.sort((a, b) => a['mills'] - b['mills'])
-		var latest = scout.ds.getLatest('sgv');
-		// websocket sgvs carry 'mills', stored scout.ds sgvs carry 'date'
-		function ts(item) {
-			return item['mills'] != null ? item['mills'] : item['date'];
-		}
+		// Candidate previous readings: everything stored plus this batch.
+		// websocket sgvs carry 'mills'/'mgdl', stored scout.ds sgvs carry 'date'/'sgv'.
+		// The same reading can arrive several times (e.g. two uploaders, or one
+		// uploader posting it twice seconds apart), so the previous reading must
+		// be at least HALF_INTERVAL older; otherwise the delta is ~0 against a copy
+		// of itself.
+		var pool = scout.ds.sgv.map(function(e) {
+			return {'mills': e['date'], 'sgv': e['sgv']};
+		}).concat(sgvs.map(function(e) {
+			return {'mills': e['mills'], 'sgv': e['mgdl'] || e['sgv']};
+		}));
 		for (var i=0; i<sgvs.length; i++) {
-			var prv = null;
 			var prvitem = null;
-			if (i == 0 && !!latest) {
-				prvitem = latest;
-				if (Math.abs(ts(prvitem) - sgvs[i]['mills']) < HALF_INTERVAL) {
-					// latest is this same reading; delta from the one before it
-					prvitem = scout.ds.getSecondLatest('sgv');
+			for (var j=0; j<pool.length; j++) {
+				var age = sgvs[i]['mills'] - pool[j]['mills'];
+				if (age >= HALF_INTERVAL && age <= STALE_INTERVAL && pool[j]['sgv'] != null &&
+				    (prvitem == null || pool[j]['mills'] > prvitem['mills'])) {
+					prvitem = pool[j];
 				}
-				prv = !!prvitem ? prvitem['sgv'] || prvitem['mgdl'] : null;
-			} else if (i > 0) {
-				var prvitem = sgvs[i-1];
-				if (Math.abs(prvitem['mills'] - sgvs[i]['mills']) < HALF_INTERVAL) {
-					// same reading
-					if (i > 1 && Math.abs(sgvs[i-2]['mills'] - sgvs[i]['mills']) > HALF_INTERVAL) {
-						prvitem = sgvs[i-2];
-					} else if (i == 1) {
-						prvitem = latest;
-					}
-				} else if (Math.abs(prvitem['mills'] - sgvs[i]['mills']) > STALE_INTERVAL) {
-					// if we get some weird prior reading, don't delta from it
-					if (i > 1) {
-						prvitem = sgvs[i-2];
-					} else {
-						prvitem = latest;
-					}
-				}
-				prv = !!prvitem ? prvitem['sgv'] || prvitem['mgdl'] : null;
 			}
-			if (prvitem && Math.abs(sgvs[i]['mills'] - ts(prvitem)) > STALE_INTERVAL) {
-				console.warn('invalid convertSgv, not converting delta', sgvs[i], prvitem);
-				prvitem = null;
-				prv = null;
+			if (prvitem == null) {
+				console.warn('convertSgv: no reading 2.5-7.5 min earlier, not converting delta', sgvs[i]);
 			}
+			var prv = !!prvitem ? prvitem['sgv'] : null;
 			console.debug('convertSgv', sgvs[i], prvitem);
 			upd[i] = scout.ds._convertSgv(sgvs[i], prv);
 		}
