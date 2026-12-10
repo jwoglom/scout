@@ -257,23 +257,24 @@ scout.util = {
 		return delta > 0 ? '+'+scout.util.round(delta, 1) : scout.util.round(delta, 1);
 	},
 
+	/*
+	 * Compute a delta from the newest stored SGV and the closest earlier
+	 * reading from the same device roughly one interval before it.
+	 * scout.ds.sgv is sorted ascending (oldest first), so walk backwards.
+	 */
 	currentDelta: function() {
-		var firstTs = null;
-		var firstBg = null;
-		var firstDevice = null;
+		var arr = scout.ds.sgv;
+		if (arr.length == 0) return undefined;
 		var expectedStepMs = 2.5 * 60 * 1000;
 		var maxStepMs = 7.5 * 60 * 1000;
-		for (var i=0; i<Math.min(scout.ds.sgv.length, 6); i++) {
-			if (firstTs == null) {
-				firstTs = scout.ds.sgv[i].date;
-				firstBg = scout.ds.sgv[i].sgv;
-				firstDevice = scout.ds.sgv[i].device;
-			} else {
-				if (Math.abs(firstTs - scout.ds.sgv[i].date) >= expectedStepMs && Math.abs(firstTs - scout.ds.sgv[i].date) < maxStepMs && firstDevice == scout.ds.sgv[i].device) {
-					return firstBg - scout.ds.sgv[i].sgv;
-				}
-			}		
+		var latest = arr[arr.length-1];
+		for (var i=arr.length-2; i>=Math.max(arr.length-6, 0); i--) {
+			var diffMs = Math.abs(latest.date - arr[i].date);
+			if (diffMs >= expectedStepMs && diffMs < maxStepMs && latest.device == arr[i].device) {
+				return latest.sgv - arr[i].sgv;
+			}
 		}
+		return undefined;
 	},
 
 	modifyFavicon: function(href) {
@@ -2436,15 +2437,20 @@ scout.ds = {
 		// ascending (oldest to newest)
 		var sgvs = sgvs.sort((a, b) => a['mills'] - b['mills'])
 		var latest = scout.ds.getLatest('sgv');
+		// websocket sgvs carry 'mills', stored scout.ds sgvs carry 'date'
+		function ts(item) {
+			return item['mills'] != null ? item['mills'] : item['date'];
+		}
 		for (var i=0; i<sgvs.length; i++) {
 			var prv = null;
 			var prvitem = null;
 			if (i == 0 && !!latest) {
 				prvitem = latest;
-				if (Math.abs(prvitem['date'] - sgvs[i]['mills']) < HALF_INTERVAL) {
+				if (Math.abs(ts(prvitem) - sgvs[i]['mills']) < HALF_INTERVAL) {
+					// latest is this same reading; delta from the one before it
 					prvitem = scout.ds.getSecondLatest('sgv');
 				}
-				prv = latest['sgv'];
+				prv = !!prvitem ? prvitem['sgv'] || prvitem['mgdl'] : null;
 			} else if (i > 0) {
 				var prvitem = sgvs[i-1];
 				if (Math.abs(prvitem['mills'] - sgvs[i]['mills']) < HALF_INTERVAL) {
@@ -2464,7 +2470,7 @@ scout.ds = {
 				}
 				prv = !!prvitem ? prvitem['sgv'] || prvitem['mgdl'] : null;
 			}
-			if (prvitem && Math.abs(sgvs[i]['mills'] - prvitem['mills']) > STALE_INTERVAL) {
+			if (prvitem && Math.abs(sgvs[i]['mills'] - ts(prvitem)) > STALE_INTERVAL) {
 				console.warn('invalid convertSgv, not converting delta', sgvs[i], prvitem);
 				prvitem = null;
 				prv = null;
@@ -2610,13 +2616,13 @@ scout.ds = {
 			var latest = scout.ds.getLatest('sgv');
 			var sLatest = scout.ds.getSecondLatest('sgv');
 			if (sLatest && Math.abs(latest['date'] - sLatest['date']) < HALF_INTERVAL) {
-				if (!latest['delta'] && !!sLatest['delta']) {
+				if (latest['delta'] == null && sLatest['delta'] != null) {
 					console.warn('replaced delta in typeCallback from other device delta', latest, sLatest);
 					latest['delta'] = sLatest['delta'];
 				}
 			} else if (sLatest && Math.abs(latest['date'] - sLatest['date']) < STALE_INTERVAL) {
 				var manualDelta = latest['sgv'] - sLatest['sgv'];
-				if (!latest['delta']) {
+				if (latest['delta'] == null) {
 					console.warn('replaced delta in typeCallback via computed delta', latest, sLatest, manualDelta);
 					latest['delta'] = manualDelta;
 				}
@@ -2713,7 +2719,7 @@ scout.current = {
 		var sgvText = cur['sgv'];
 		var direction = scout.util.directionToArrow(cur['direction']);
 		var delta = scout.util.fmtDelta(cur['delta']);
-		if (!cur['delta']) {
+		if (cur['delta'] == null) {
 			delta = scout.util.fmtDelta(scout.util.currentDelta());
 		}
 		var noise = scout.util.noise(cur['noise']);
